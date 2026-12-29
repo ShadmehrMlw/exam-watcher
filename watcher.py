@@ -238,35 +238,78 @@ def show_windows_popup(title: str, message: str) -> None:
         logging.warning("نمایش پنجره هشدار ویندوز ناموفق بود: %s", exc)
 
 
-def send_telegram_message(token: str, chat_id: str, text: str, proxy: str = "") -> bool:
-    if not token or not chat_id:
-        return False
+def fetch_recent_chat_ids(token: str, proxy: str = "") -> list[str]:
+    if not token:
+        return []
 
-    api_url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = urllib.parse.urlencode(
-        {
-            "chat_id": chat_id,
-            "text": text,
-            "disable_web_page_preview": "false",
-        }
-    ).encode("utf-8")
-
-    req = urllib.request.Request(api_url, data=payload, method="POST")
-
+    api_url = f"https://api.telegram.org/bot{token}/getUpdates"
     handlers = []
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     opener = urllib.request.build_opener(*handlers)
 
     try:
-        with opener.open(req, timeout=20) as resp:
-            if resp.status == 200:
-                logging.info("پیام تلگرام با موفقیت ارسال شد.")
-                return True
-            logging.warning("پاسخ غیرمنتظره از تلگرام: HTTP %s", resp.status)
+        with opener.open(api_url, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
     except Exception as exc:
-        logging.error("خطا در ارسال پیام تلگرام: %s", exc)
-    return False
+        logging.warning("خطا در خواندن لیست کاربران اخیر ربات: %s", exc)
+        return []
+
+    ids: list[str] = []
+    for item in data.get("result", []):
+        msg = item.get("message") or item.get("edited_message") or item.get("channel_post") or {}
+        chat = msg.get("chat") or {}
+        if "id" in chat:
+            cid = str(chat["id"])
+            if cid not in ids:
+                ids.append(cid)
+    return ids
+
+
+def send_telegram_message(token: str, chat_id: str, text: str, proxy: str = "") -> bool:
+    if not token:
+        return False
+
+    recipients: list[str] = []
+    for raw in str(chat_id or "").split(","):
+        cleaned = raw.strip()
+        if cleaned and cleaned not in recipients:
+            recipients.append(cleaned)
+
+    for recent_id in fetch_recent_chat_ids(token, proxy):
+        if recent_id not in recipients:
+            recipients.append(recent_id)
+
+    if not recipients:
+        logging.warning("هیچ گیرنده‌ای برای تلگرام پیدا نشد.")
+        return False
+
+    api_url = f"https://api.telegram.org/bot{token}/sendMessage"
+    handlers = []
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    opener = urllib.request.build_opener(*handlers)
+
+    any_sent = False
+    for target_id in recipients:
+        payload = urllib.parse.urlencode(
+            {
+                "chat_id": target_id,
+                "text": text,
+                "disable_web_page_preview": "false",
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(api_url, data=payload, method="POST")
+        try:
+            with opener.open(req, timeout=20) as resp:
+                if resp.status == 200:
+                    logging.info("پیام تلگرام با موفقیت به %s ارسال شد.", target_id)
+                    any_sent = True
+                else:
+                    logging.warning("پاسخ غیرمنتظره از تلگرام برای %s: HTTP %s", target_id, resp.status)
+        except Exception as exc:
+            logging.error("خطا در ارسال پیام تلگرام به %s: %s", target_id, exc)
+    return any_sent
 
 
 def notify_user(config: dict, title: str, details: str, open_browser: bool = True) -> None:
@@ -282,10 +325,10 @@ def notify_user(config: dict, title: str, details: str, open_browser: bool = Tru
 
     logging.info("🚨 هشدار فعال‌سازی ظرفیت: %s", details)
 
-    if config.get("telegram_bot_token") and config.get("telegram_chat_id"):
+    if config.get("telegram_bot_token"):
         send_telegram_message(
             token=config["telegram_bot_token"].strip(),
-            chat_id=str(config["telegram_chat_id"]).strip(),
+            chat_id=str(config.get("telegram_chat_id", "")).strip(),
             text=message,
             proxy=config.get("telegram_proxy", "").strip(),
         )
@@ -335,6 +378,8 @@ def fetch_telegram_chat_id(token: str, proxy: str = "") -> str | None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="ربات پایش باز شدن ظرفیت آزمون سپانو")
     parser.add_argument("--once", action="store_true", help="فقط یک بار چک کند و خارج شود")
+    parser.add_argument("--checks", type=int, default=0, help="تعداد دفعات چک قبل از خروج (0 یعنی بی‌نهایت)")
+    parser.add_argument("--interval", type=int, default=0, help="فاصله بین چک‌ها به ثانیه (جایگزین config.json)")
     parser.add_argument("--test-alert", action="store_true", help="تست هشدار (صدا، پاپ‌آپ و تلگرام)")
     parser.add_argument("--get-chat-id", action="store_true", help="دریافت خودکار Chat ID از آخرین پیام ارسال‌شده به ربات")
     args = parser.parse_args()
@@ -342,7 +387,8 @@ def main() -> None:
     setup_logging()
     config = load_config()
     url = config["url"]
-    interval = max(15, int(config.get("check_interval_seconds", 300)))
+    interval = max(15, args.interval if args.interval > 0 else int(config.get("check_interval_seconds", 60)))
+    max_checks = 1 if args.once else max(0, args.checks)
 
     if args.get_chat_id:
         chat_id = fetch_telegram_chat_id(
@@ -370,8 +416,10 @@ def main() -> None:
     logging.info("لینک: %s", url)
 
     already_alerted = False
+    check_count = 0
 
     while True:
+        check_count += 1
         try:
             status, details, title = check_availability(url)
             if status == "AVAILABLE":
@@ -381,6 +429,8 @@ def main() -> None:
                     already_alerted = True
                 else:
                     logging.info("هشدار قبلاً ارسال شده است (همچنان در دسترس).")
+                if max_checks > 0:
+                    break
             elif status == "OUT_OF_STOCK":
                 logging.info("⏳ وضعیت: تکمیل ظرفیت (%s)", details)
                 already_alerted = False
@@ -391,7 +441,7 @@ def main() -> None:
         except Exception as exc:
             logging.exception("خطای غیرمنتظره: %s", exc)
 
-        if args.once:
+        if max_checks > 0 and check_count >= max_checks:
             break
 
         time.sleep(interval)
