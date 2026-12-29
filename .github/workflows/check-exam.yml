@@ -11,6 +11,10 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: check-exam
+  cancel-in-progress: false
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -23,7 +27,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Check exam page
+      - name: Check exam page every 1 minute
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -31,5 +35,14 @@ jobs:
           if [ "${{ inputs.test_alert }}" = "true" ]; then
             python watcher.py --test-alert
           else
-            python watcher.py --once
+            for i in 1 2 3 4 5; do
+              OUTPUT=$(python watcher.py --once)
+              echo "$OUTPUT"
+              if echo "$OUTPUT" | grep -q "هشدار فعال‌سازی ظرفیت"; then
+                break
+              fi
+              if [ "$i" -lt 5 ]; then
+                sleep 60
+              fi
+            done
           fi
