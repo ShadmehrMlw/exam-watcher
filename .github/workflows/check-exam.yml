@@ -1,8 +1,6 @@
 name: Check Exam Availability
 
 on:
-  schedule:
-    - cron: '0 */6 * * *'
   workflow_dispatch:
     inputs:
       test_alert:
@@ -28,7 +26,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Check exam page every 1 minute (for ~6 hours)
+      - name: Check exam page every 1 minute (for ~5.5 hours)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -36,12 +34,12 @@ jobs:
           if [ "${{ inputs.test_alert }}" = "true" ]; then
             python watcher.py --test-alert
           else
-            for i in $(seq 1 345); do
+            for i in $(seq 1 330); do
               OUTPUT=$(python watcher.py --once 2>&1) || true
-              echo "[$i/345] $OUTPUT"
+              echo "[$i/330] $OUTPUT"
               if echo "$OUTPUT" | grep -q "هشدار فعال‌سازی ظرفیت"; then
                 sleep 300
-              elif [ "$i" -lt 345 ]; then
+              elif [ "$i" -lt 330 ]; then
                 sleep 60
               fi
             done
