@@ -11,12 +11,12 @@ on:
 
 concurrency:
   group: check-exam
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 358
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Check exam page every 1 minute (for ~5.5 hours)
+      - name: Check exam page every 1 minute (for ~5h 55m)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -34,12 +34,12 @@ jobs:
           if [ "${{ inputs.test_alert }}" = "true" ]; then
             python watcher.py --test-alert
           else
-            for i in $(seq 1 330); do
+            for i in $(seq 1 345); do
               OUTPUT=$(python watcher.py --once 2>&1) || true
-              echo "[$i/330] $OUTPUT"
+              echo "[$i/345] $OUTPUT"
               if echo "$OUTPUT" | grep -q "هشدار فعال‌سازی ظرفیت"; then
                 sleep 300
-              elif [ "$i" -lt 330 ]; then
+              elif [ "$i" -lt 345 ]; then
                 sleep 60
               fi
             done
